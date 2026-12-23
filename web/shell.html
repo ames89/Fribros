@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Frisbros</title>
+<meta name="description" content="Dibuja una línea para lanzar el frisbee y gánale al rival. El primero en llegar a 7 puntos gana.">
+<meta property="og:title" content="Frisbros">
+<meta property="og:description" content="Dibuja una línea para lanzar el frisbee y gánale al rival a 7 puntos.">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<style>
+:root{color-scheme:light}
+html,body{margin:0;height:100%;overflow:hidden;background:#6bc7ed;color:#2b2440;font:700 18px/1.4 system-ui,sans-serif;touch-action:none;overscroll-behavior:none;user-select:none;-webkit-user-select:none}
+canvas{display:block;outline:none;touch-action:none}
+#load{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:18px;text-align:center;padding:24px;background:#6bc7ed}
+#load[hidden]{display:none}
+#load h1{margin:0;font-size:44px;line-height:1.05}
+#bar{width:min(260px,70vw);height:18px;border-radius:9px;background:#2b2440;overflow:hidden}
+#fill{height:100%;width:0;background:#ffd23f}
+</style>
+$GODOT_HEAD_INCLUDE
+</head>
+<body>
+<canvas id="canvas" tabindex="0"></canvas>
+<div id="load"><h1>Frisbros</h1><div id="bar"><div id="fill"></div></div><div id="msg">Cargando…</div></div>
+<script src="$GODOT_URL"></script>
+<script>
+{
+const config = $GODOT_CONFIG;
+const $ = id => document.getElementById(id);
+const fail = e => { $('load').hidden = false; $('msg').textContent = 'No se pudo abrir el juego: ' + (e && e.message || e); };
+new Engine(config).startGame({
+  onProgress: (now, total) => { if (total > 0) $('fill').style.width = Math.min(100, 100 * now / total) + '%'; },
+}).then(() => { $('load').hidden = true; $('canvas').focus(); }).catch(fail);
+}
+</script>
+</body>
+</html>

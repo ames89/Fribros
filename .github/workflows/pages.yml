@@ -1,0 +1,64 @@
+name: Publicar en GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: "4.8"
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Instalar Godot
+        run: |
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          bin="Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          tpz="Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          templates="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$base/$bin.zip"
+          curl -fsSLO "$base/$tpz"
+          curl -fsSLO "$base/SHA512-SUMS.txt"
+          grep -E " ($bin.zip|$tpz)$" SHA512-SUMS.txt | sha512sum -c
+          unzip -q "$bin.zip"
+          sudo mv "$bin" /usr/local/bin/godot
+          mkdir -p "$templates"
+          unzip -qj "$tpz" 'templates/web_nothreads_*.zip' templates/version.txt -d "$templates"
+
+      - name: Importar recursos
+        run: godot --headless --path . --import
+
+      - name: Pruebas
+        run: |
+          godot --headless --path . -s tests/flight_test.gd
+          godot --headless --path . -s tests/rally_test.gd
+
+      - name: Exportar
+        run: |
+          mkdir -p build/web
+          godot --headless --path . --export-release Web build/web/index.html
+          test -s build/web/index.wasm && test -s build/web/index.pck
+
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: build/web
+      - id: deploy
+        uses: actions/deploy-pages@v5
