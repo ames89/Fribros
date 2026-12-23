@@ -30,6 +30,16 @@ const HINTS := [
 	"Empieza más arriba o más abajo",
 ]
 
+const HELP := [
+	"Línea más larga = más fuerza",
+	"Empieza a un lado para apuntar hacia ahí",
+	"Inclina la línea para que curve",
+	"Tu personaje corre y atrapa solo",
+	"Si cae en la cancha rival, punto tuyo",
+]
+const HELP_OPEN := Rect2(262, 24, 96, 96)
+const HELP_PLAY := Rect2(180, 1044, 360, 100)
+
 # Control: el inicio del trazo es la mano; el largo da la fuerza y la dirección, la inclinación.
 const MIN_LINE := 50.0
 const FULL_LINE := 330.0
@@ -51,6 +61,8 @@ var message_at := -10.0
 var spin := 0.0
 var bits: Array[Dictionary] = []
 var sounds: Sounds
+var help := true  # Se muestra al abrir el juego; el partido espera mientras tanto.
+var help_at := 0.0
 
 
 func _ready() -> void:
@@ -78,7 +90,15 @@ func _seconds() -> float:
 func _input(raw: InputEvent) -> void:
 	var event := make_input_local(raw)
 	if event is InputEventScreenTouch:
+		if help:
+			if event.pressed and HELP_PLAY.has_point(event.position):
+				help = false
+			return
 		if event.pressed and finger == -1:
+			if HELP_OPEN.has_point(event.position):
+				help = true
+				help_at = clock
+				return
 			if Rect2(20, 24, 200, 96).has_point(event.position):
 				if _my_turn():
 					rally.wind_on = not rally.wind_on
@@ -168,6 +188,10 @@ func _process(delta: float) -> void:
 	# El área de juego queda centrada; el cielo y la cancha cubren lo que sobre.
 	position = (get_viewport_rect().size - Vector2(W, H)) * 0.5
 	clock += delta
+	if help:
+		_move_camera(delta)
+		queue_redraw()
+		return
 	rally.advance(delta)
 	for e in rally.events:
 		_react(e)
@@ -310,6 +334,10 @@ func _draw() -> void:
 	for b in bits:
 		if _seen(b.pos):
 			draw_circle(_p(b.pos), maxf(2.0, _scale_at(b.pos) * 0.07), b.color)
+	if help:
+		_draw_hud()
+		_draw_help()
+		return
 	_draw_stroke()
 	_draw_hud()
 
@@ -634,6 +662,8 @@ func _draw_hud() -> void:
 		draw_colored_polygon(PackedVector2Array([c + d * 27, c + d * 7 + d.orthogonal() * 14, c + d * 7 - d.orthogonal() * 14]), YELLOW)
 	_text("Viento", Vector2(156, 62), 26, Color("c9bfe8"))
 	_text("%.1f m/s" % rally.wind.length() if rally.wind_on else "apagado", Vector2(156, 98), 27, CREAM)
+	draw_circle(HELP_OPEN.get_center(), 38, INK)
+	_text("?", HELP_OPEN.get_center() + Vector2(0, 17), 48, YELLOW)
 	_pill(Rect2(400, 24, 300, 96), INK)
 	draw_circle(Vector2(430, 72), 11, Color("7b5cd6"))
 	draw_circle(Vector2(670, 72), 11, Color("2ec4b6"))
@@ -643,6 +673,8 @@ func _draw_hud() -> void:
 	_text(str(rally.score[Rally.RIVAL]), Vector2(615, 106), 52, CREAM)
 	_text("a %d" % Rally.WIN_SCORE, Vector2(550, 88), 26, Color("c9bfe8"))
 	var age := clock - message_at
+	if help:
+		return
 	if message != "" and finger == -1 and (rally.phase >= Rally.Phase.POINT or age < 1.1):
 		var pop := 1.0 + 0.35 * exp(-7.0 * age) * cos(16.0 * age)
 		_text(message, Vector2(360, 330), int(80 * pop), YELLOW, 20)
@@ -662,3 +694,85 @@ func _draw_hud() -> void:
 			_text("Fuerza %d%%" % roundi(s.power * 100), Vector2(360, 306), 54, YELLOW, 16)
 			_pill(Rect2(bar.position, Vector2(maxf(40.0, bar.size.x * s.power), 40)), YELLOW.lerp(Color("f25f5c"), s.power))
 			_text("Suelta para lanzar", Vector2(360, 424), 34, CREAM, 12)
+
+
+# --- Cómo se juega ---------------------------------------------------------
+
+func _draw_help() -> void:
+	draw_rect(Rect2(-position, Vector2(W, H) + position * 2.0), Color(INK, 0.7))
+	_pill(Rect2(32, 142, 656, 1036), INK)
+	_pill(Rect2(40, 150, 640, 1020), CREAM)
+	_text("Cómo se juega", Vector2(360, 226), 58, INK)
+	_draw_help_demo()
+	_text("Arrastra el dedo y suelta para lanzar", Vector2(360, 630), 32, INK)
+	for i in HELP.size():
+		var y := 694.0 + i * 70.0
+		_draw_help_icon(i, Vector2(108, y))
+		draw_string(FONT, Vector2(166, y + 10), HELP[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 27, INK)
+	_pill(HELP_PLAY.grow(6), INK)
+	_pill(HELP_PLAY, YELLOW)
+	_text("¡A jugar!", HELP_PLAY.get_center() + Vector2(0, 17), 50, INK)
+
+
+## Minicancha animada: el dedo dibuja la línea, suelta y el disco vuela al otro lado.
+func _draw_help_demo() -> void:
+	_pill(Rect2(72, 256, 576, 324), GRASS)
+	draw_colored_polygon(PackedVector2Array([
+		Vector2(130, 560), Vector2(590, 560), Vector2(500, 290), Vector2(220, 290)]), CLAY)
+	draw_line(Vector2(187, 390), Vector2(533, 390), CREAM, 5.0)
+	var t := fmod(clock - help_at, 3.4)
+	var drag := smoothstep(0.3, 1.3, t)
+	var fly := clampf((t - 1.6) / 1.1, 0.0, 1.0)
+	_draw_help_buddy(Vector2(440, 372), SKIN_2, Color("2ec4b6"))
+	_draw_help_buddy(Vector2(360, 470), SKIN, Color("7b5cd6"))
+	if fly <= 0.0:
+		var a := Vector2(260, 520)
+		var b := a.lerp(Vector2(460, 520), drag)
+		_draw_help_line(a, b, 13.0)
+		draw_circle(b, 25, CREAM)
+		draw_arc(b, 25, 0, TAU, 32, INK, 4.0, true)
+		_draw_help_disc(Vector2(396, 446), 1.0)
+	else:
+		var at := Vector2(396, 446).lerp(Vector2(280, 345), fly) - Vector2(0, 65.0 * sin(PI * fly))
+		_draw_help_disc(at, lerpf(1.0, 0.7, fly))
+		if fly >= 1.0:
+			_text("¡Punto!", Vector2(280, 322), 34, YELLOW, 12)
+
+
+func _draw_help_buddy(foot: Vector2, skin: Color, shirt: Color) -> void:
+	_hose([foot + Vector2(0, -12), foot + Vector2(0, -34)], 30.0, shirt)
+	draw_circle(foot + Vector2(0, -62), 17, skin)
+
+
+func _draw_help_disc(at: Vector2, size: float) -> void:
+	draw_set_transform(at, 0.0, Vector2(size, size * 0.45))
+	draw_circle(Vector2.ZERO, 25, INK)
+	draw_circle(Vector2.ZERO, 20, YELLOW)
+	draw_set_transform(Vector2.ZERO)
+
+
+func _draw_help_line(a: Vector2, b: Vector2, width: float) -> void:
+	_hose([a, b], width + 8.0, INK)
+	_hose([a, b], width, YELLOW)
+
+
+func _draw_help_icon(i: int, c: Vector2) -> void:
+	match i:
+		0:
+			_draw_help_line(c + Vector2(-28, -12), c + Vector2(-8, -12), 7.0)
+			_draw_help_line(c + Vector2(-28, 12), c + Vector2(28, 12), 7.0)
+		1:
+			_draw_help_line(c + Vector2(-26, 16), c + Vector2(20, 16), 7.0)
+			draw_circle(c + Vector2(-26, 16), 11, INK)
+			draw_circle(c + Vector2(-26, 16), 7, CREAM)
+			draw_line(c + Vector2(-26, 0), c + Vector2(-26, -12), INK, 6.0)
+			draw_colored_polygon(PackedVector2Array([
+				c + Vector2(-38, -10), c + Vector2(-14, -10), c + Vector2(-26, -27)]), INK)
+		2:
+			_draw_help_line(c + Vector2(-20, 18), c + Vector2(20, -18), 7.0)
+		3:
+			_draw_help_buddy(c + Vector2(0, 38), SKIN, Color("7b5cd6"))
+		4:
+			draw_rect(Rect2(c - Vector2(26, 26), Vector2(52, 52)), CLAY)
+			draw_line(c + Vector2(-26, 0), c + Vector2(26, 0), CREAM, 4.0)
+			_draw_help_disc(c + Vector2(0, -13), 0.6)
