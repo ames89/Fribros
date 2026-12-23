@@ -13,4 +13,4 @@ Fuente: Lilita One (licencia en `fonts/OFL.txt`).
 
 ## Publicar
 
-Cada cambio en `main` publica el juego en https://ames89.github.io/Fribros/ (ver `.github/workflows/pages.yml`).
+Cada cambio en `main` publica el juego en https://ames89.github.io/Frisbros/ (ver `.github/workflows/pages.yml`).
