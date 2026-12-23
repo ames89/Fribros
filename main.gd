@@ -9,6 +9,8 @@ const PITCH := 0.21
 const DISC_R := 0.34
 const CAM_OFFSET := Vector3(0, 4.6, -5.4)
 const HAND_AHEAD := 0.4
+const LIE_DOWN := 0.35  # Segundos en el piso tras atrapar lanzándose.
+const GET_UP := 0.4
 
 const INK := Color("2b2440")
 const SKY := Color("6bc7ed")
@@ -203,6 +205,11 @@ func _process(delta: float) -> void:
 		if trail.is_empty() or trail[-1].distance_to(rally.disc.pos) > 0.25:
 			trail.append(rally.disc.pos)
 	_move_camera(delta)
+	for side in 2:
+		# Polvo mientras resbala.
+		var slid: float = rally.clock - rally.dive_at[side] - Rally.LEAP
+		if slid > 0.0 and slid < Rally.SLIDE and randf() < delta * 40.0:
+			_burst(rally.pos[side], CLAY_LIGHT, 1)
 	for b in bits:
 		b.vel.y -= 5.0 * delta
 		b.pos += b.vel * delta
@@ -223,10 +230,14 @@ func _react(e: String) -> void:
 		"lanzar":
 			trail = []
 			sounds.play("lanzar")
+		"saltar":
+			sounds.play("lanzar")
+			var jumper := 1 - rally.thrower
+			_burst(rally.pos[jumper], CLAY_LIGHT, 8)
 		"atrapar":
 			sounds.play("atrapar")
 			var side := rally.holder
-			if rally.clock - rally.dive_at[side] < 0.1:
+			if rally.clock - rally.dive_at[side] < Rally.LEAP + 0.1:
 				_burst(rally.pos[side], CLAY_LIGHT, 12)
 				_say("¡Qué atrapada!" if side == Rally.ME else "¡Se lanzó!", "")
 			_keep_my_trail(1 - side)
@@ -459,14 +470,47 @@ func _bend(a: Vector2, b: Vector2, out: Vector2) -> Array:
 	return pts
 
 
-## Inclina la figura mientras se lanza al piso.
-func _begin_dive(side: int, o: Vector2) -> void:
-	var t: float = (rally.clock - rally.dive_at[side]) / 0.8
-	if t < 1.0:
-		var lean: float = 1.35 * rally.dive_dir[side] * (1.0 - t * t)
-		draw_set_transform(o, lean)
-	else:
-		draw_set_transform(o)
+## Postura del clavado: salta estirado hacia el disco, resbala y se levanta.
+## down: 0 = de pie, 1 = acostado. at y lean: origen y giro de la figura en pantalla.
+func _dive_pose(side: int, s: float) -> Dictionary:
+	var foot: Vector3 = rally.pos[side]
+	var base := _p(foot)
+	var t: float = rally.clock - rally.dive_at[side]
+	var up_at := Rally.LEAP + LIE_DOWN
+	if t < 0.0 or t >= up_at + GET_UP:
+		return {"down": 0.0, "lean": 0.0, "at": base, "leaping": false}
+	var down := smoothstep(0.0, Rally.LEAP * 0.7, t) * (1.0 - smoothstep(up_at, up_at + GET_UP, t))
+	var dir: Vector3 = rally.dive_dir[side]
+	var flat := _p(foot + dir) - base
+	# Siempre cae algo de lado, para que se lea aunque el disco venga de frente.
+	var lean := clampf(absf(Vector2.UP.angle_to(flat)), 1.1, 1.9) * (1.0 if dir.x >= 0.0 else -1.0)
+	var hop := sin(PI * clampf(t / Rally.LEAP, 0.0, 1.0)) * 0.45 * s
+	return {
+		"down": down, "lean": lean * down, "leaping": t < Rally.LEAP,
+		"at": base - Vector2(0, hop + 0.2 * s * down),
+	}
+
+
+## Pasa un punto de la pantalla a las coordenadas de la figura inclinada.
+func _to_figure(pose: Dictionary, screen: Vector2) -> Vector2:
+	return (screen - pose.at).rotated(-pose.lean)
+
+
+## Rayas de velocidad detrás de quien salta, en coordenadas de la figura.
+func _draw_dash(s: float, alpha: float) -> void:
+	for i in 4:
+		var x := (i - 1.5) * 0.24 * s
+		var y := (0.2 + 0.12 * (i % 2)) * s
+		draw_line(Vector2(x, y), Vector2(x, y + (0.75 - 0.2 * (i % 2)) * s), Color(CREAM, 0.8 * alpha), 0.06 * s, true)
+
+
+## Disco en la mano: sigue el brazo estirado y vuelve a su lugar al levantarse.
+func _draw_held_disc(pose: Dictionary, hand: Vector2, foot: Vector3, rest: Vector3, n: Vector3) -> void:
+	var at := foot + rest
+	if pose.down > 0.0:
+		var grip := _unproject_from(pose.at + hand.rotated(pose.lean), cam, at.z)
+		at = at.lerp(grip, pose.down)
+	_draw_disc(at, n)
 
 
 func _draw_player() -> void:
@@ -474,20 +518,25 @@ func _draw_player() -> void:
 	_ring(foot, 0.5, Color(INK, 0.3))
 	var s := _scale_at(foot)
 	var base := _p(foot)
-	_begin_dive(Rally.ME, base)
+	var pose := _dive_pose(Rally.ME, s)
+	var down: float = pose.down
+	draw_set_transform(pose.at, pose.lean)
+	if pose.leaping:
+		_draw_dash(s, down)
 	var o := Vector2.ZERO
-	var running: bool = rally.speed[Rally.ME] > 0.0
+	var running: bool = rally.speed[Rally.ME] > 0.0 and down == 0.0
 	var run := sin(clock * 16.0) * 0.16 * s if running else 0.0
 	var sway := sin(clock * (16.0 if running else 2.4)) * 0.03 * s
 	var hip := o + Vector2(sway, -0.62 * s)
 	var neck := o + Vector2(sway * 2.0, -1.2 * s)
-	var hand := o + Vector2(0.62 * s, -0.75 * s)
+	var stretched := neck + Vector2(0.2, -0.8) * s
+	var hand := (o + Vector2(0.62 * s, -0.75 * s)).lerp(stretched, down)
 	var s2 := _shot() if finger != -1 else {}
 	var receiving := rally.phase == Rally.Phase.FLYING and rally.thrower == Rally.RIVAL
 	if not s2.is_empty():
-		hand = _p(s2.hand) - base
+		hand = _to_figure(pose, _p(s2.hand))
 	elif receiving:
-		hand = neck + (_p(rally.disc.pos) - base - neck).limit_length(0.85 * s)
+		hand = neck + (_to_figure(pose, _p(rally.disc.pos)) - neck).limit_length(0.85 * s)
 	elif rally.phase == Rally.Phase.FLYING and rally.disc.time < 0.5:
 		hand = neck + Vector2(0.3, -0.7) * s
 	_hose([hip + Vector2(-0.13 * s, 0), o + Vector2(-0.24 * s, -maxf(run, 0.0))], 0.15 * s, SKIN)
@@ -497,7 +546,8 @@ func _draw_player() -> void:
 	_hose([hip, hip + Vector2(0, -0.04 * s)], 0.5 * s, INK)
 	_hose([hip + Vector2(0, -0.1 * s), neck + Vector2(0, 0.14 * s)], 0.52 * s, Color("7b5cd6"))
 	_text("1", (hip + neck) * 0.5 + Vector2(0, 0.12 * s), int(0.34 * s), CREAM)
-	_hose(_bend(neck + Vector2(-0.22 * s, 0.14 * s), hip + Vector2(-0.42 * s, 0), Vector2(-0.12 * s, 0)), 0.12 * s, SKIN)
+	var free_hand := (hip + Vector2(-0.42 * s, 0)).lerp(neck + Vector2(-0.3, -0.7) * s, down)
+	_hose(_bend(neck + Vector2(-0.22 * s, 0.14 * s), free_hand, Vector2(-0.12 * s, 0)), 0.12 * s, SKIN)
 	_hose(_bend(neck + Vector2(0.22 * s, 0.14 * s), hand, Vector2(0.05 * s, 0.1 * s)), 0.12 * s, SKIN)
 	draw_circle(hand, 0.1 * s, SKIN)
 	var head := neck + Vector2(sway, -0.22 * s)
@@ -507,7 +557,7 @@ func _draw_player() -> void:
 	_hose([head + Vector2(-0.25 * s, -0.06 * s), head + Vector2(0.25 * s, -0.06 * s)], 0.08 * s, Color("f25f5c"))
 	draw_set_transform(Vector2.ZERO)
 	if _my_turn() and s2.is_empty():
-		_draw_disc(foot + Vector3(0.62, 0.8, 0.1), Vector3(0, 0.97, -0.24))
+		_draw_held_disc(pose, hand, foot, Vector3(0.62, 0.8, 0.1), Vector3(0, 0.97, -0.24))
 
 
 func _draw_rival() -> void:
@@ -518,10 +568,14 @@ func _draw_rival() -> void:
 	_ring(foot, 0.5, Color(INK, 0.3))
 	var s := _scale_at(foot) * 1.15
 	var base := _p(foot)
-	_begin_dive(Rally.RIVAL, base)
+	var pose := _dive_pose(Rally.RIVAL, s)
+	var down: float = pose.down
+	draw_set_transform(pose.at, pose.lean)
+	if pose.leaping:
+		_draw_dash(s, down)
 	var o := Vector2.ZERO
 	var holding := rally.phase == Rally.Phase.HOLD and rally.holder == Rally.RIVAL
-	var running: bool = rally.speed[Rally.RIVAL] > 0.0
+	var running: bool = rally.speed[Rally.RIVAL] > 0.0 and down == 0.0
 	var run := sin(clock * 16.0) * 0.16 * s if running and not hurt else 0.0
 	var lean := sin(clock * 24.0) * 0.12 * s if hurt else sin(clock * 3.0) * 0.04 * s
 	var hip := o + Vector2(0, -0.6 * s)
@@ -533,13 +587,14 @@ func _draw_rival() -> void:
 	var lift := (-0.45 + 0.1 * sin(clock * 20.0)) * s if panic else 0.45 * s
 	for d in [-1.0, 1.0]:
 		var shoulder := neck + Vector2(d * 0.2 * s, 0.14 * s)
-		_hose(_bend(shoulder, shoulder + Vector2(d * 0.38 * s, lift), Vector2(d * 0.1 * s, 0)), 0.11 * s, SKIN_2)
+		var palm := (shoulder + Vector2(d * 0.38 * s, lift)).lerp(neck + Vector2(d * 0.2, -0.85) * s, down)
+		_hose(_bend(shoulder, palm, Vector2(d * 0.1 * s, 0)), 0.11 * s, SKIN_2)
 	var head := neck + Vector2(lean * 0.5, -0.24 * s)
 	draw_circle(head, 0.32 * s, SKIN_2)
 	draw_circle(head + Vector2(0, -0.27 * s), 0.17 * s, INK)
 	var look := Vector2(0, 0.3)
 	if rally.disc:
-		look = (_p(rally.disc.pos) - base - head).limit_length(1.0)
+		look = (_to_figure(pose, _p(rally.disc.pos)) - head).limit_length(1.0)
 	for d in [-1.0, 1.0]:
 		var eye := head + Vector2(d * 0.12 * s, -0.02 * s)
 		if hurt:
@@ -552,7 +607,8 @@ func _draw_rival() -> void:
 	draw_set_transform(Vector2.ZERO)
 	if holding:
 		# Balancea el disco antes de lanzarlo.
-		_draw_disc(foot + Vector3(-0.75, 1.0 + 0.25 * sin(clock * 9.0), -0.2), Vector3(0, 0.95, -0.3))
+		var rest := Vector3(-0.75, 1.0 + 0.25 * sin(clock * 9.0), -0.2)
+		_draw_held_disc(pose, neck + Vector2(0, -0.9 * s), foot, rest, Vector3(0, 0.95, -0.3))
 
 
 func _draw_bird() -> void:

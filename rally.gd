@@ -3,6 +3,7 @@ extends RefCounted
 ## Reglas del partido, sin nada visual ni táctil. Lado 0 = tú (z 0..12), lado 1 = rival (z 12..24).
 
 enum Phase { HOLD, FLYING, POINT, OVER }
+enum Catch { NONE, STANDING, DIVE }
 const ME := 0
 const RIVAL := 1
 const WIN_SCORE := 7
@@ -12,6 +13,9 @@ const RUN_SPEED := [4.3, 3.7]
 const REACTION := [0.25, 0.35]
 const REACH := [0.75, 0.7]
 const DIVE_REACH := [1.35, 1.1]
+const LEAP := 0.3  # Segundos en el aire antes de atrapar lanzándose.
+const SLIDE := 0.4  # Segundos que resbala después de atrapar.
+const SLIDE_SPEED := 3.4
 const RIVAL_ERROR := 1.0  # Metros de imprecisión al apuntar.
 const RIVAL_FUMBLE := 0.1  # Probabilidad de que el disco le pegue en la cara.
 const CALM_POINTS := 2  # Primeros puntos sin viento.
@@ -35,7 +39,7 @@ var points := 0
 var winner := ME
 var reason := ""
 var dive_at := [-10.0, -10.0]
-var dive_dir := [1.0, 1.0]
+var dive_dir := [Vector3.RIGHT, Vector3.RIGHT]  # Hacia dónde se lanza, sobre el piso.
 var face_hit_at := -10.0
 var bird := Vector3(-9, 2.4, 14)
 var bird_dir := 1.0
@@ -46,6 +50,7 @@ var _path: Array[Vector4] = []
 var _goal := Vector3.ZERO
 var _fumble := false
 var _dead := false
+var _leap_at := INF  # Momento en que quien recibe debe saltar.
 var _think := 1.0
 var _left := 0.0
 
@@ -107,6 +112,7 @@ func serve() -> void:
 	# Saca quien perdió el punto.
 	holder = 1 - winner
 	disc = null
+	dive_at = [-10.0, -10.0]
 	pos = [Vector3(0, 0, 1.5 if holder == ME else HOME[0].z), HOME[1]]
 	roll_wind()
 	_start_hold(holder)
@@ -139,6 +145,8 @@ func _tick() -> void:
 	clock += Flight.DT
 	_move_bird()
 	speed = [0.0, 0.0]
+	for side in 2:
+		_slide(side)
 	match phase:
 		Phase.HOLD:
 			_run(1 - holder, HOME[1 - holder], 3.0)
@@ -149,6 +157,10 @@ func _tick() -> void:
 			var r := 1 - thrower
 			if clock - phase_at > REACTION[r] and not _dead:
 				_run(r, _goal, RUN_SPEED[r])
+			if clock >= _leap_at and not _dead:
+				_leap_at = INF
+				dive_at[r] = clock
+				events.append("saltar")
 			disc.step()
 			_bird_check()
 			if not _dead and _try_catch(r):
@@ -166,8 +178,23 @@ func _run(side: int, goal: Vector3, top: float) -> void:
 	speed[side] = top
 
 
+## Tras atrapar en el aire, sigue resbalando hasta frenar, sin salirse de su cancha.
+func _slide(side: int) -> void:
+	var t: float = (clock - dive_at[side] - LEAP) / SLIDE
+	if t < 0.0 or t >= 1.0:
+		return
+	var p: Vector3 = pos[side] + dive_dir[side] * SLIDE_SPEED * (1.0 - t) * Flight.DT
+	if inside(side, p):
+		pos[side] = p
+
+
 ## Simula el resto del vuelo y elige dónde conviene esperar el disco.
 func _predict() -> void:
+	_choose_goal()
+	_plan_leap()
+
+
+func _choose_goal() -> void:
 	var f := disc.copy()
 	_path.clear()
 	var n := 0
@@ -191,15 +218,43 @@ func _predict() -> void:
 			return
 
 
+## Adelanta la carrera para saltar antes de la atrapada y no después.
+func _plan_leap() -> void:
+	_leap_at = INF
+	var r := 1 - thrower
+	if not inside(r, _path[-1].x * Vector3.RIGHT + _path[-1].z * Vector3.BACK):
+		return
+	var f := disc.copy()
+	var at: Vector3 = pos[r]
+	var t := clock
+	while not f.landed and f.time < 12.0:
+		t += Flight.DT
+		if t - phase_at > REACTION[r]:
+			at = at.move_toward(_goal, RUN_SPEED[r] * Flight.DT)
+		f.step()
+		var how := _reach(r, at, f.pos)
+		if how == Catch.NONE:
+			continue
+		if how == Catch.DIVE:
+			_leap_at = t - LEAP
+			dive_dir[r] = at.direction_to(Vector3(f.pos.x, 0, f.pos.z))
+		return
+
+
+static func _reach(r: int, at: Vector3, d: Vector3) -> Catch:
+	var far := Vector2(d.x - at.x, d.z - at.z).length()
+	if far <= REACH[r] and d.y <= 2.2:
+		return Catch.STANDING
+	# Solo se lanza al piso cuando el disco está por caer.
+	if far <= DIVE_REACH[r] and d.y <= 0.45:
+		return Catch.DIVE
+	return Catch.NONE
+
+
 func _try_catch(r: int) -> bool:
 	if not inside(r, _path[-1].x * Vector3.RIGHT + _path[-1].z * Vector3.BACK):
 		return false
-	var gap := Vector3(disc.pos.x - pos[r].x, 0, disc.pos.z - pos[r].z)
-	var far := gap.length()
-	var standing: bool = far <= REACH[r] and disc.pos.y <= 2.2
-	# Solo se lanza al piso cuando el disco está por caer.
-	var diving: bool = far <= DIVE_REACH[r] and disc.pos.y <= 0.45
-	if not standing and not diving:
+	if _reach(r, pos[r], disc.pos) == Catch.NONE:
 		return false
 	if r == RIVAL and _fumble:
 		_dead = true
@@ -207,9 +262,6 @@ func _try_catch(r: int) -> bool:
 		disc.vel = Vector3(randf_range(-1.5, 1.5), 3.5, 1.5)
 		events.append("cara")
 		return false
-	if not standing:
-		dive_at[r] = clock
-		dive_dir[r] = signf(gap.x) if gap.x != 0.0 else 1.0
 	disc = null
 	events.append("atrapar")
 	_start_hold(r)
